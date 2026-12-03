@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="zh-TW" data-theme="light">
+<head>
+	<meta charset="utf-8" />
+	<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+	<meta name="color-scheme" content="light" />
+	<script>
+		(function () {
+			try {
+				var saved = localStorage.getItem("fdde_night_sb_theme");
+				var theme = saved === "dark" ? "dark" : "light";
+				document.documentElement.setAttribute("data-theme", theme);
+				var meta = document.querySelector('meta[name="color-scheme"]');
+				if (meta) {
+					meta.setAttribute("content", theme);
+				}
+			} catch (err) {
+				document.documentElement.setAttribute("data-theme", "light");
+			}
+		})();
+	</script>
+	<title>FubonE01 期貨下午盤 雲端即時監控 (Supabase)</title>
+	<link rel="stylesheet" href="css/style.css?v=20261202a" />
+</head>
+<body>
+	<header class="topbar">
+		<div class="topbar-left">
+			<h1 class="brand-title">FubonE01 期貨下午盤 雲端即時監控</h1>
+			<span id="modeBadge" class="mode-badge">載入中...</span>
+			<span id="statusBadge" class="status-badge">連線 Supabase 中...</span>
+		</div>
+		<div class="topbar-controls">
+			<div class="symbol-tabs" role="group" aria-label="期貨商品切換">
+				<button type="button" class="symbol-btn active" data-symbol="FITXN*1">台指期 (FITXN*1)</button>
+				<button type="button" class="symbol-btn" data-symbol="FIMTXN*1">小型台指 (FIMTXN*1)</button>
+				<button type="button" class="symbol-btn" data-symbol="FITMN*1">微型台指 (FITMN*1)</button>
+			</div>
+			<label class="ctrl-label" for="tradeDateSelect">開盤日：</label>
+			<select id="tradeDateSelect" class="ctrl-input" title="選擇 Supabase 已有下午盤資料的場次開盤日"></select>
+			<input id="tradeDateInput" type="date" class="ctrl-input" title="手動指定下午盤場次開盤日" />
+			<span id="countdownText" class="countdown-text">60 秒後更新</span>
+			<button id="backToLiveBtn" type="button" class="btn btn-primary" hidden>回到即時</button>
+			<button id="refreshBtn" type="button" class="btn btn-primary">立即更新</button>
+			<button
+				id="themeToggleBtn"
+				type="button"
+				class="btn btn-icon"
+				aria-label="切換夜間模式"
+				title="切換日間／夜間模式"
+			>
+				<svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+					<circle cx="12" cy="12" r="4"></circle>
+					<path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+				</svg>
+				<svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+					<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+				</svg>
+			</button>
+		</div>
+	</header>
+
+	<section id="replayBar" class="replay-bar" aria-label="下午盤歷史分鐘回放滑桿">
+		<label for="timeSlider" class="replay-label">下午盤回放：</label>
+		<span id="replayStartTime" class="replay-edge-time">--:--</span>
+		<input
+			id="timeSlider"
+			type="range"
+			class="time-slider"
+			min="0"
+			max="0"
+			value="0"
+			step="1"
+			disabled
+			aria-label="選擇下午盤歷史分鐘"
+			aria-valuetext="--:--"
+		/>
+		<span id="replayEndTime" class="replay-edge-time">--:--</span>
+		<span id="replayCurrentTime" class="replay-current-time">--:--</span>
+		<span id="replayHint" class="replay-hint">拖動滑桿檢視 15:01 ~ 次日 05:01 跨日快照，移開 60 秒後自動回到即時</span>
+	</section>
+
+	<section class="kpi-strip" aria-label="下午盤最新即時數據摘要">
+		<div class="kpi-card">
+			<div id="kpiPriceLabel" class="kpi-label">台指期近月</div>
+			<div id="kpiTxPrice" class="kpi-value">--</div>
+			<div id="kpiTxDiff" class="kpi-sub">昨收：--</div>
+		</div>
+		<div class="kpi-card">
+			<div class="kpi-label">口差</div>
+			<div id="kpiVolumeDiff" class="kpi-value">--</div>
+			<div id="kpiLatestTime" class="kpi-sub">時間：--</div>
+		</div>
+		<div class="kpi-card">
+			<div class="kpi-label">成交筆差</div>
+			<div id="kpiTickDiff" class="kpi-value">--</div>
+			<div id="kpiRecordCount" class="kpi-sub">總筆數：0</div>
+		</div>
+		<div class="kpi-card">
+			<div class="kpi-label">散戶</div>
+			<div id="kpiRetailDiff" class="kpi-value">--</div>
+			<div id="kpiSessionRange" class="kpi-sub">場次：15:01 ~ 次日 05:01</div>
+		</div>
+	</section>
+
+	<div id="errorBanner" class="error-banner" hidden></div>
+
+	<main class="charts-grid">
+		<section class="chart-card">
+			<div id="chartVolumeDiff" class="chart-box"></div>
+		</section>
+		<section class="chart-card">
+			<div id="chartTickDiff" class="chart-box"></div>
+		</section>
+		<section class="chart-card">
+			<div id="chartRetailDiff" class="chart-box"></div>
+		</section>
+	</main>
+
+	<script src="js/echarts.min.js"></script>
+	<script src="js/supabase_config.js?v=20261202a"></script>
+	<script src="js/app.js?v=20261202a"></script>
+</body>
+</html>
