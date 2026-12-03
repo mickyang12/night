@@ -20,7 +20,7 @@
 		})();
 	</script>
 	<title>FubonE01 期貨下午盤 雲端即時監控 (Supabase)</title>
-	<link rel="stylesheet" href="css/style.css?v=20261202a" />
+	<link rel="stylesheet" href="css/style.css?v=20261203a" />
 </head>
 <body>
 	<header class="topbar">
@@ -41,6 +41,7 @@
 			<span id="countdownText" class="countdown-text">60 秒後更新</span>
 			<button id="backToLiveBtn" type="button" class="btn btn-primary" hidden>回到即時</button>
 			<button id="refreshBtn" type="button" class="btn btn-primary">立即更新</button>
+			<button id="resetLayoutBtn" type="button" class="btn btn-secondary" title="將所有圖表恢復到原始預設位置與大小">還原預設版面</button>
 			<button
 				id="themeToggleBtn"
 				type="button"
@@ -104,20 +105,52 @@
 
 	<div id="errorBanner" class="error-banner" hidden></div>
 
-	<main class="charts-grid">
-		<section class="chart-card">
+	<div id="layoutLiveRegion" class="visually-hidden" aria-live="polite"></div>
+
+	<main id="chartsGrid" class="charts-grid">
+		<section class="chart-card" data-chart-id="chartVolumeDiff" data-chart-title="口差">
+			<div class="chart-card-toolbar" hidden>
+				<button type="button" class="chart-drag-handle" aria-label="拖曳移動口差圖表，聚焦後可用方向鍵微調位置" title="拖曳移動圖表（聚焦後可用方向鍵微調）">
+					<span class="drag-grip" aria-hidden="true">⋮⋮</span>
+					<span class="chart-drag-title">口差</span>
+				</button>
+				<span class="chart-size-hint" aria-hidden="true">拖曳移動 / 拉動邊角縮放</span>
+			</div>
 			<div id="chartVolumeDiff" class="chart-box"></div>
+			<div class="chart-resize-handle chart-resize-e" data-resize-dir="e" aria-hidden="true" title="左右拖曳調整寬度"></div>
+			<div class="chart-resize-handle chart-resize-s" data-resize-dir="s" aria-hidden="true" title="上下拖曳調整高度"></div>
+			<button type="button" class="chart-resize-handle chart-resize-se" data-resize-dir="se" aria-label="縮放口差圖表尺寸，聚焦後可用方向鍵調整大小" title="拖曳調整圖表尺寸（聚焦後可用方向鍵調整）"></button>
 		</section>
-		<section class="chart-card">
+		<section class="chart-card" data-chart-id="chartTickDiff" data-chart-title="成交筆差">
+			<div class="chart-card-toolbar" hidden>
+				<button type="button" class="chart-drag-handle" aria-label="拖曳移動成交筆差圖表，聚焦後可用方向鍵微調位置" title="拖曳移動圖表（聚焦後可用方向鍵微調）">
+					<span class="drag-grip" aria-hidden="true">⋮⋮</span>
+					<span class="chart-drag-title">成交筆差</span>
+				</button>
+				<span class="chart-size-hint" aria-hidden="true">拖曳移動 / 拉動邊角縮放</span>
+			</div>
 			<div id="chartTickDiff" class="chart-box"></div>
+			<div class="chart-resize-handle chart-resize-e" data-resize-dir="e" aria-hidden="true" title="左右拖曳調整寬度"></div>
+			<div class="chart-resize-handle chart-resize-s" data-resize-dir="s" aria-hidden="true" title="上下拖曳調整高度"></div>
+			<button type="button" class="chart-resize-handle chart-resize-se" data-resize-dir="se" aria-label="縮放成交筆差圖表尺寸，聚焦後可用方向鍵調整大小" title="拖曳調整圖表尺寸（聚焦後可用方向鍵調整）"></button>
 		</section>
-		<section class="chart-card">
+		<section class="chart-card" data-chart-id="chartRetailDiff" data-chart-title="散戶">
+			<div class="chart-card-toolbar" hidden>
+				<button type="button" class="chart-drag-handle" aria-label="拖曳移動散戶圖表，聚焦後可用方向鍵微調位置" title="拖曳移動圖表（聚焦後可用方向鍵微調）">
+					<span class="drag-grip" aria-hidden="true">⋮⋮</span>
+					<span class="chart-drag-title">散戶</span>
+				</button>
+				<span class="chart-size-hint" aria-hidden="true">拖曳移動 / 拉動邊角縮放</span>
+			</div>
 			<div id="chartRetailDiff" class="chart-box"></div>
+			<div class="chart-resize-handle chart-resize-e" data-resize-dir="e" aria-hidden="true" title="左右拖曳調整寬度"></div>
+			<div class="chart-resize-handle chart-resize-s" data-resize-dir="s" aria-hidden="true" title="上下拖曳調整高度"></div>
+			<button type="button" class="chart-resize-handle chart-resize-se" data-resize-dir="se" aria-label="縮放散戶圖表尺寸，聚焦後可用方向鍵調整大小" title="拖曳調整圖表尺寸（聚焦後可用方向鍵調整）"></button>
 		</section>
 	</main>
 
 	<script src="js/echarts.min.js"></script>
 	<script src="js/supabase_config.js?v=20261202a"></script>
-	<script src="js/app.js?v=20261202a"></script>
+	<script src="js/app.js?v=20261203a"></script>
 </body>
 </html>

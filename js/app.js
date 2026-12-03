@@ -11,9 +11,14 @@
 
 	const THEME_STORAGE_KEY = "fdde_night_sb_theme";
 	const SYMBOL_STORAGE_KEY = "fdde_night_sb_symbol";
+	const LAYOUT_STORAGE_KEY = "fdde_night_sb_chart_layout_v1";
 	const DEFAULT_SYMBOL = "FITXN*1";
 	const REFRESH_INTERVAL_SEC = 60;
 	const SLIDER_DEBOUNCE_MS = 60;
+	const MIN_CARD_WIDTH = 280;
+	const MIN_CARD_HEIGHT = 220;
+	const DRAG_THRESHOLD_PX = 4;
+	const KEYBOARD_STEP_PX = 16;
 
 	// 下午盤固定時間軸：15:00 (offset 0) ~ 次日 05:01 (offset 841)，共 842 格
 	const SESSION_BASE_HOUR = 15;
@@ -65,7 +70,11 @@
 		tickTimerId: null,
 		requestSeq: 0,
 		lastPayload: null,
-		charts: {}
+		charts: {},
+		layoutMode: "default", // "default" | "free"
+		layoutZCounter: 10,
+		layoutItems: {},
+		liveRegionTimerId: null
 	};
 
 	const els = {};
@@ -80,7 +89,10 @@
 		els.countdownText = document.getElementById("countdownText");
 		els.backToLiveBtn = document.getElementById("backToLiveBtn");
 		els.refreshBtn = document.getElementById("refreshBtn");
+		els.resetLayoutBtn = document.getElementById("resetLayoutBtn");
 		els.themeToggleBtn = document.getElementById("themeToggleBtn");
+		els.chartsGrid = document.getElementById("chartsGrid");
+		els.layoutLiveRegion = document.getElementById("layoutLiveRegion");
 		els.replayBar = document.getElementById("replayBar");
 		els.replayStartTime = document.getElementById("replayStartTime");
 		els.replayEndTime = document.getElementById("replayEndTime");
@@ -1224,6 +1236,608 @@
 		}
 	}
 
+	// =========================================================================
+	// 圖表自由拖曳、縮放與 localStorage 版面記憶管理
+	// =========================================================================
+
+	/** 透過 aria-live 公告版面變更（輔助科技友善） */
+	function announceLayoutStatus(message) {
+		if (!els.layoutLiveRegion) {
+			return;
+		}
+		els.layoutLiveRegion.textContent = message;
+		if (state.liveRegionTimerId !== null) {
+			window.clearTimeout(state.liveRegionTimerId);
+		}
+		state.liveRegionTimerId = window.setTimeout(function () {
+			if (els.layoutLiveRegion) {
+				els.layoutLiveRegion.textContent = "";
+			}
+			state.liveRegionTimerId = null;
+		}, 1200);
+	}
+
+	/** 取得畫布中全部圖表卡片元素 */
+	function getChartCards() {
+		if (!els.chartsGrid) {
+			return [];
+		}
+		return Array.from(els.chartsGrid.querySelectorAll(".chart-card[data-chart-id]"));
+	}
+
+	/** 重繪所有已初始化的 ECharts 實例 */
+	function resizeAllCharts() {
+		Object.keys(state.charts).forEach(function (k) {
+			if (state.charts[k]) {
+				state.charts[k].resize();
+			}
+		});
+	}
+
+	/** 單張圖表重繪（以 rAF 節流避免高頻重繪卡頓） */
+	function scheduleChartResize(chartId) {
+		const chart = state.charts[chartId];
+		if (!chart) {
+			return;
+		}
+		if (chart._resizeRafId) {
+			return;
+		}
+		chart._resizeRafId = window.requestAnimationFrame(function () {
+			chart._resizeRafId = null;
+			chart.resize();
+		});
+	}
+
+	/** 夾制卡片座標，確保左上角不超出畫布左／上界且永遠可抓回 */
+	function clampCardPosition(left, top, width) {
+		const canvasWidth = els.chartsGrid ? els.chartsGrid.clientWidth : window.innerWidth;
+		const minVisibleWidth = Math.min(width || MIN_CARD_WIDTH, 120);
+		const maxLeft = Math.max(0, canvasWidth - minVisibleWidth);
+		return {
+			left: Math.round(Math.max(0, Math.min(left, maxLeft))),
+			top: Math.round(Math.max(0, top))
+		};
+	}
+
+	/** 夾制卡片尺寸，避免縮到無法閱讀 */
+	function clampCardSize(width, height) {
+		return {
+			width: Math.round(Math.max(MIN_CARD_WIDTH, width)),
+			height: Math.round(Math.max(MIN_CARD_HEIGHT, height))
+		};
+	}
+
+	/** 依所有自由定位卡片的最底端，動態更新畫布高度以支援頁面捲動 */
+	function updateCanvasHeight() {
+		if (!els.chartsGrid || state.layoutMode !== "free") {
+			return;
+		}
+		let maxBottom = 480;
+		Object.keys(state.layoutItems).forEach(function (id) {
+			const item = state.layoutItems[id];
+			if (item) {
+				const bottom = item.top + item.height;
+				if (bottom > maxBottom) {
+					maxBottom = bottom;
+				}
+			}
+		});
+		els.chartsGrid.style.minHeight = maxBottom + 24 + "px";
+	}
+
+	/** 將卡片視覺樣式與座標／尺寸同步至 DOM */
+	function applyItemToCard(card, item) {
+		card.style.left = item.left + "px";
+		card.style.top = item.top + "px";
+		card.style.width = item.width + "px";
+		card.style.height = item.height + "px";
+		card.style.zIndex = String(item.zIndex || 1);
+	}
+
+	/** 將指定卡片移至最上層 */
+	function bringCardToFront(card) {
+		const chartId = card.getAttribute("data-chart-id");
+		if (!chartId || state.layoutMode !== "free") {
+			return;
+		}
+		state.layoutZCounter += 1;
+		card.style.zIndex = String(state.layoutZCounter);
+		if (state.layoutItems[chartId]) {
+			state.layoutItems[chartId].zIndex = state.layoutZCounter;
+		}
+	}
+
+	/** 將目前自由版面配置寫入 localStorage */
+	function saveLayoutToStorage() {
+		if (state.layoutMode !== "free") {
+			return;
+		}
+		try {
+			const payload = {
+				version: 1,
+				mode: "free",
+				items: state.layoutItems
+			};
+			localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify(payload));
+		} catch (err) {
+			console.warn("無法寫入 localStorage 圖表版面設定：", err);
+		}
+	}
+
+	/** 由預設 Grid 無縫切換至自由定位畫布（先擷取當下全部卡片精準座標） */
+	function ensureFreeLayoutMode() {
+		if (state.layoutMode === "free" || !els.chartsGrid) {
+			return;
+		}
+		const gridRect = els.chartsGrid.getBoundingClientRect();
+		const cards = getChartCards();
+		const snapshot = {};
+
+		cards.forEach(function (card, index) {
+			const chartId = card.getAttribute("data-chart-id");
+			if (!chartId) {
+				return;
+			}
+			const rect = card.getBoundingClientRect();
+			const size = clampCardSize(rect.width, rect.height);
+			const pos = clampCardPosition(rect.left - gridRect.left, rect.top - gridRect.top, size.width);
+			snapshot[chartId] = {
+				left: pos.left,
+				top: pos.top,
+				width: size.width,
+				height: size.height,
+				zIndex: index + 1
+			};
+		});
+
+		state.layoutItems = snapshot;
+		state.layoutZCounter = cards.length + 1;
+		state.layoutMode = "free";
+		els.chartsGrid.classList.add("is-free-layout");
+
+		cards.forEach(function (card) {
+			const chartId = card.getAttribute("data-chart-id");
+			if (chartId && state.layoutItems[chartId]) {
+				applyItemToCard(card, state.layoutItems[chartId]);
+			}
+		});
+
+		updateCanvasHeight();
+		resizeAllCharts();
+	}
+
+	/** 開啟頁面時從 localStorage 還原上次儲存的自由版面 */
+	function applySavedLayout() {
+		if (!els.chartsGrid) {
+			return;
+		}
+		let saved = null;
+		try {
+			const raw = localStorage.getItem(LAYOUT_STORAGE_KEY);
+			if (!raw) {
+				return;
+			}
+			saved = JSON.parse(raw);
+		} catch (err) {
+			console.warn("無法讀取 localStorage 圖表版面設定：", err);
+			return;
+		}
+
+		if (!saved || saved.version !== 1 || saved.mode !== "free" || !saved.items) {
+			return;
+		}
+
+		const cards = getChartCards();
+		const gridRect = els.chartsGrid.getBoundingClientRect();
+		const fallbackSnapshots = {};
+		cards.forEach(function (card, idx) {
+			const chartId = card.getAttribute("data-chart-id");
+			if (!chartId) {
+				return;
+			}
+			const rect = card.getBoundingClientRect();
+			fallbackSnapshots[chartId] = {
+				left: Math.max(0, Math.round(rect.left - gridRect.left)),
+				top: Math.max(0, Math.round(rect.top - gridRect.top)),
+				width: Math.max(MIN_CARD_WIDTH, Math.round(rect.width)),
+				height: Math.max(MIN_CARD_HEIGHT, Math.round(rect.height)),
+				zIndex: idx + 1
+			};
+		});
+
+		let maxZ = 10;
+		const appliedItems = {};
+		cards.forEach(function (card) {
+			const chartId = card.getAttribute("data-chart-id");
+			if (!chartId) {
+				return;
+			}
+			const rawItem = saved.items[chartId];
+			const base = rawItem && typeof rawItem === "object" ? rawItem : fallbackSnapshots[chartId];
+			if (!base) {
+				return;
+			}
+			const size = clampCardSize(Number(base.width), Number(base.height));
+			const pos = clampCardPosition(Number(base.left), Number(base.top), size.width);
+			const zIndex = Number(base.zIndex) > 0 ? Math.round(Number(base.zIndex)) : 1;
+			if (zIndex > maxZ) {
+				maxZ = zIndex;
+			}
+			appliedItems[chartId] = {
+				left: pos.left,
+				top: pos.top,
+				width: size.width,
+				height: size.height,
+				zIndex: zIndex
+			};
+		});
+
+		state.layoutItems = appliedItems;
+		state.layoutZCounter = maxZ;
+		state.layoutMode = "free";
+		els.chartsGrid.classList.add("is-free-layout");
+
+		cards.forEach(function (card) {
+			const chartId = card.getAttribute("data-chart-id");
+			if (chartId && state.layoutItems[chartId]) {
+				applyItemToCard(card, state.layoutItems[chartId]);
+			}
+		});
+
+		updateCanvasHeight();
+		window.requestAnimationFrame(resizeAllCharts);
+	}
+
+	/** 視窗寬度變更時，重新夾制自由版面座標確保所有卡片皆可觸及 */
+	function reclampFreeLayoutCards() {
+		if (state.layoutMode !== "free") {
+			return;
+		}
+		getChartCards().forEach(function (card) {
+			const chartId = card.getAttribute("data-chart-id");
+			const item = chartId ? state.layoutItems[chartId] : null;
+			if (!item) {
+				return;
+			}
+			const pos = clampCardPosition(item.left, item.top, item.width);
+			item.left = pos.left;
+			item.top = pos.top;
+			applyItemToCard(card, item);
+		});
+		updateCanvasHeight();
+	}
+
+	/** 還原所有圖表至預設格線位置與原始大小，並清除 localStorage 設定 */
+	function resetChartLayout() {
+		try {
+			localStorage.removeItem(LAYOUT_STORAGE_KEY);
+		} catch (err) {
+			console.warn("無法清除 localStorage 圖表版面設定：", err);
+		}
+
+		state.layoutMode = "default";
+		state.layoutItems = {};
+		state.layoutZCounter = 10;
+
+		if (els.chartsGrid) {
+			els.chartsGrid.classList.remove("is-free-layout");
+			els.chartsGrid.style.minHeight = "";
+		}
+
+		getChartCards().forEach(function (card) {
+			card.classList.remove("is-dragging", "is-resizing");
+			card.style.left = "";
+			card.style.top = "";
+			card.style.width = "";
+			card.style.height = "";
+			card.style.zIndex = "";
+			card.style.transform = "";
+		});
+
+		window.requestAnimationFrame(function () {
+			resizeAllCharts();
+		});
+		announceLayoutStatus("所有圖表已還原至預設版面");
+	}
+
+	/** 為單張圖表卡片綁定拖曳、縮放與鍵盤微調事件 */
+	function bindCardLayoutInteractions(card) {
+		const chartId = card.getAttribute("data-chart-id");
+		const chartTitle = card.getAttribute("data-chart-title") || chartId;
+		const toolbar = card.querySelector(".chart-card-toolbar");
+		const dragHandle = card.querySelector(".chart-drag-handle");
+		const resizeHandles = card.querySelectorAll(".chart-resize-handle");
+
+		if (!chartId || !toolbar || !dragHandle) {
+			return;
+		}
+
+		toolbar.hidden = false;
+
+		card.addEventListener("pointerdown", function () {
+			if (state.layoutMode === "free") {
+				bringCardToFront(card);
+				saveLayoutToStorage();
+			}
+		});
+
+		let dragState = null;
+
+		function startDragFromElement(captureTarget, event) {
+			const control = event.target.closest("button, input, select, textarea, a");
+			if (event.button !== 0 || (control && control !== dragHandle)) {
+				return;
+			}
+			const gridRect = els.chartsGrid.getBoundingClientRect();
+			const cardRect = card.getBoundingClientRect();
+
+			dragState = {
+				pointerId: event.pointerId,
+				captureTarget: captureTarget,
+				startClientX: event.clientX,
+				startClientY: event.clientY,
+				originLeft:
+					state.layoutMode === "free" && state.layoutItems[chartId]
+						? state.layoutItems[chartId].left
+						: Math.round(cardRect.left - gridRect.left),
+				originTop:
+					state.layoutMode === "free" && state.layoutItems[chartId]
+						? state.layoutItems[chartId].top
+						: Math.round(cardRect.top - gridRect.top),
+				cardWidth: Math.round(cardRect.width),
+				active: false,
+				finalLeft: null,
+				finalTop: null
+			};
+
+			try {
+				captureTarget.setPointerCapture(event.pointerId);
+			} catch (err) {
+				// 忽略 capture 例外
+			}
+		}
+
+		function moveDrag(event) {
+			if (!dragState || event.pointerId !== dragState.pointerId) {
+				return;
+			}
+			const dx = event.clientX - dragState.startClientX;
+			const dy = event.clientY - dragState.startClientY;
+
+			if (!dragState.active) {
+				if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) {
+					return;
+				}
+				ensureFreeLayoutMode();
+				bringCardToFront(card);
+				const item = state.layoutItems[chartId];
+				if (item) {
+					dragState.originLeft = item.left;
+					dragState.originTop = item.top;
+					dragState.cardWidth = item.width;
+				}
+				dragState.active = true;
+				dragHandle.classList.add("dragging");
+				card.classList.add("is-dragging");
+				document.body.classList.add("is-layout-interacting");
+			}
+
+			const clamped = clampCardPosition(
+				dragState.originLeft + dx,
+				dragState.originTop + dy,
+				dragState.cardWidth
+			);
+			dragState.finalLeft = clamped.left;
+			dragState.finalTop = clamped.top;
+
+			const offsetX = clamped.left - dragState.originLeft;
+			const offsetY = clamped.top - dragState.originTop;
+			card.style.transform = "translate3d(" + offsetX + "px, " + offsetY + "px, 0)";
+		}
+
+		function finishDrag() {
+			if (!dragState) {
+				return;
+			}
+			const finished = dragState;
+			dragState = null;
+
+			dragHandle.classList.remove("dragging");
+			card.classList.remove("is-dragging");
+			document.body.classList.remove("is-layout-interacting");
+			card.style.transform = "";
+
+			if (finished.active && finished.finalLeft !== null && finished.finalTop !== null) {
+				const item = state.layoutItems[chartId];
+				if (item) {
+					item.left = finished.finalLeft;
+					item.top = finished.finalTop;
+					applyItemToCard(card, item);
+				}
+				updateCanvasHeight();
+				saveLayoutToStorage();
+			}
+		}
+
+		toolbar.addEventListener("pointerdown", function (event) {
+			startDragFromElement(toolbar, event);
+		});
+		toolbar.addEventListener("pointermove", moveDrag);
+		toolbar.addEventListener("lostpointercapture", finishDrag);
+		toolbar.addEventListener("pointerup", function (event) {
+			if (dragState && event.pointerId === dragState.pointerId) {
+				if (toolbar.hasPointerCapture && toolbar.hasPointerCapture(event.pointerId)) {
+					toolbar.releasePointerCapture(event.pointerId);
+				} else {
+					finishDrag();
+				}
+			}
+		});
+
+		dragHandle.addEventListener("keydown", function (event) {
+			const step = event.shiftKey ? KEYBOARD_STEP_PX * 3 : KEYBOARD_STEP_PX;
+			let dx = 0;
+			let dy = 0;
+			let dirLabel = "";
+
+			if (event.key === "ArrowLeft") {
+				dx = -step;
+				dirLabel = "向左";
+			} else if (event.key === "ArrowRight") {
+				dx = step;
+				dirLabel = "向右";
+			} else if (event.key === "ArrowUp") {
+				dy = -step;
+				dirLabel = "向上";
+			} else if (event.key === "ArrowDown") {
+				dy = step;
+				dirLabel = "向下";
+			} else {
+				return;
+			}
+
+			event.preventDefault();
+			ensureFreeLayoutMode();
+			bringCardToFront(card);
+			const item = state.layoutItems[chartId];
+			if (!item) {
+				return;
+			}
+			const clamped = clampCardPosition(item.left + dx, item.top + dy, item.width);
+			item.left = clamped.left;
+			item.top = clamped.top;
+			applyItemToCard(card, item);
+			updateCanvasHeight();
+			saveLayoutToStorage();
+			announceLayoutStatus(chartTitle + "圖表已" + dirLabel + "移動");
+		});
+
+		resizeHandles.forEach(function (handle) {
+			const dir = handle.getAttribute("data-resize-dir") || "se";
+			let resizeState = null;
+
+			handle.addEventListener("pointerdown", function (event) {
+				if (event.button !== 0) {
+					return;
+				}
+				event.stopPropagation();
+				ensureFreeLayoutMode();
+				bringCardToFront(card);
+
+				const item = state.layoutItems[chartId];
+				if (!item) {
+					return;
+				}
+				resizeState = {
+					pointerId: event.pointerId,
+					startClientX: event.clientX,
+					startClientY: event.clientY,
+					startWidth: item.width,
+					startHeight: item.height
+				};
+
+				card.classList.add("is-resizing");
+				document.body.classList.add("is-layout-interacting");
+				try {
+					handle.setPointerCapture(event.pointerId);
+				} catch (err) {
+					// 忽略 capture 例外
+				}
+			});
+
+			handle.addEventListener("pointermove", function (event) {
+				if (!resizeState || event.pointerId !== resizeState.pointerId) {
+					return;
+				}
+				const item = state.layoutItems[chartId];
+				if (!item) {
+					return;
+				}
+				const dx = event.clientX - resizeState.startClientX;
+				const dy = event.clientY - resizeState.startClientY;
+
+				const targetWidth = dir === "s" ? resizeState.startWidth : resizeState.startWidth + dx;
+				const targetHeight = dir === "e" ? resizeState.startHeight : resizeState.startHeight + dy;
+				const clamped = clampCardSize(targetWidth, targetHeight);
+
+				item.width = clamped.width;
+				item.height = clamped.height;
+				card.style.width = item.width + "px";
+				card.style.height = item.height + "px";
+				updateCanvasHeight();
+				scheduleChartResize(chartId);
+			});
+
+			function finishResize() {
+				if (!resizeState) {
+					return;
+				}
+				resizeState = null;
+				card.classList.remove("is-resizing");
+				document.body.classList.remove("is-layout-interacting");
+				updateCanvasHeight();
+				if (state.charts[chartId]) {
+					state.charts[chartId].resize();
+				}
+				saveLayoutToStorage();
+			}
+
+			handle.addEventListener("lostpointercapture", finishResize);
+			handle.addEventListener("pointerup", function (event) {
+				if (resizeState && event.pointerId === resizeState.pointerId) {
+					if (handle.hasPointerCapture && handle.hasPointerCapture(event.pointerId)) {
+						handle.releasePointerCapture(event.pointerId);
+					} else {
+						finishResize();
+					}
+				}
+			});
+
+			if (dir === "se") {
+				handle.addEventListener("keydown", function (event) {
+					const step = event.shiftKey ? KEYBOARD_STEP_PX * 3 : KEYBOARD_STEP_PX;
+					let dw = 0;
+					let dh = 0;
+
+					if (event.key === "ArrowRight") {
+						dw = step;
+					} else if (event.key === "ArrowLeft") {
+						dw = -step;
+					} else if (event.key === "ArrowDown") {
+						dh = step;
+					} else if (event.key === "ArrowUp") {
+						dh = -step;
+					} else {
+						return;
+					}
+
+					event.preventDefault();
+					ensureFreeLayoutMode();
+					bringCardToFront(card);
+					const item = state.layoutItems[chartId];
+					if (!item) {
+						return;
+					}
+					const clamped = clampCardSize(item.width + dw, item.height + dh);
+					item.width = clamped.width;
+					item.height = clamped.height;
+					applyItemToCard(card, item);
+					updateCanvasHeight();
+					scheduleChartResize(chartId);
+					saveLayoutToStorage();
+					announceLayoutStatus(chartTitle + "圖表尺寸已調整");
+				});
+			}
+		});
+	}
+
+	/** 初始化所有圖表卡片的自由版面功能並自動套用 localStorage 紀錄 */
+	function initChartLayoutManager() {
+		getChartCards().forEach(bindCardLayoutInteractions);
+		applySavedLayout();
+	}
+
 	/** 綁定頁面事件 */
 	function bindEvents() {
 		if (els.symbolBtns) {
@@ -1251,6 +1865,12 @@
 		els.refreshBtn.addEventListener("click", function () {
 			fetchSupabaseRecords(state.selectedDate, state.selectedSymbol, { explicitDate: true });
 		});
+
+		if (els.resetLayoutBtn) {
+			els.resetLayoutBtn.addEventListener("click", function () {
+				resetChartLayout();
+			});
+		}
 
 		els.tradeDateSelect.addEventListener("change", function () {
 			state.selectedDate = els.tradeDateSelect.value;
@@ -1324,9 +1944,8 @@
 		});
 
 		window.addEventListener("resize", function () {
-			Object.keys(state.charts).forEach(function (k) {
-				state.charts[k].resize();
-			});
+			reclampFreeLayoutCards();
+			resizeAllCharts();
 		});
 
 		startCountdownTicker();
@@ -1344,6 +1963,7 @@
 
 		applyTheme(loadSavedTheme(), false);
 		applySymbolSelection(loadSavedSymbol(), false);
+		initChartLayoutManager();
 
 		CHART_DEFS.forEach(function (def) {
 			const container = document.getElementById(def.domId);
@@ -1353,6 +1973,7 @@
 		});
 
 		bindEvents();
+		window.requestAnimationFrame(resizeAllCharts);
 		state.selectedDate = getDefaultSessionDate();
 		fetchSupabaseRecords(state.selectedDate, state.selectedSymbol);
 	}
